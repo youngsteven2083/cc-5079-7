@@ -20,7 +20,32 @@ export class SculptEngine {
     this.vertexNeighbours = null;
     this.strokeGeneration = 0;
     this.lastStroke = null;
+    this.topologyPairs = null;
+    this.lockedVertices = new Uint8Array(positions.length / 3);
     this._rebuildGeometryCaches();
+  }
+
+  // Locked vertices never move, but every impulse a stroke tries to apply to them is
+  // accumulated and reported, so acceptance can judge a region by real reaction force
+  // rather than by counting mirrored edits or comparing silhouettes.
+  setLockedVertices(mask) {
+    if (!mask) {
+      this.lockedVertices = new Uint8Array(this.positions.length / 3);
+      return;
+    }
+    if (mask.length !== this.positions.length / 3) {
+      throw new Error('locked vertex mask length mismatch');
+    }
+    this.lockedVertices = Uint8Array.from(mask);
+  }
+
+  isLocked(v) {
+    return !!this.lockedVertices[v];
+  }
+
+  setTopologyPairs(pairs) {
+    this.topologyPairs = pairs ? Int32Array.from(pairs) : null;
+    this.correspondences = [];
   }
 
   setWorldMatrix(m) {
@@ -112,6 +137,7 @@ export class SculptEngine {
         indices: this.indices,
         matrixA: this.worldMatrix,
         symmetryTransform: this.localTransforms[k],
+        topologyPairs: this.topologyPairs,
       });
       corr.transformIndex = k;
       this.correspondences.push(corr);
@@ -228,6 +254,21 @@ export class SculptEngine {
         this.worldVertexNormals[v * 3 + 2] * strokeNormal[2] > 0.16
       );
     };
+    // A mirrored stroke pushes along the reflected normal. The target surface must face
+    // the reflected stroke direction, otherwise genuine mirror partners (whose x-normal
+    // component has the opposite sign) would be rejected while back faces leaked through.
+    const facesAction = (v, actionIndex) => {
+      if (!strokeNormalValid) return true;
+      const corr = this.correspondences[actionIndex];
+      const ref = corr
+        ? applyMatrixToNormal(corr.matrix, strokeNormal[0], strokeNormal[1], strokeNormal[2])
+        : strokeNormal;
+      return (
+        this.worldVertexNormals[v * 3] * ref[0] +
+        this.worldVertexNormals[v * 3 + 1] * ref[1] +
+        this.worldVertexNormals[v * 3 + 2] * ref[2] > 0.16
+      );
+    };
 
     // Decide which physical vertices each action may displace. Direct: all vertices near
     // the dab centre. Mirrored action k: vertices belonging to the target triangles that
@@ -255,12 +296,28 @@ export class SculptEngine {
       const i0 = this.indices[s.triangle * 3];
       const i1 = this.indices[s.triangle * 3 + 1];
       const i2 = this.indices[s.triangle * 3 + 2];
-      if (s.origin === 'direct' || s.origin === 'merged') {
-        for (const v of [i0, i1, i2]) { directVertexCount.add(v); if (facesStroke(v)) directVerts.add(v); }
+      const verts = [i0, i1, i2];
+      if (s.origin === 'direct') {
+        for (const v of verts) { directVertexCount.add(v); if (facesStroke(v)) directVerts.add(v); }
+      } else if (s.origin === 'merged') {
+        // A centre-line merge can carry both the direct dab and a mirrored action.
+        // Route it to every owner instead of silently treating it as direct-only,
+        // otherwise a mirrored lock region on the merged triangle never receives force.
+        const owners = s.origins || ['direct'];
+        if (owners.includes('direct')) {
+          for (const v of verts) { directVertexCount.add(v); if (facesStroke(v)) directVerts.add(v); }
+        }
+        for (let k = 0; k < (s.actions || []).length; k++) {
+          const action = s.actions[k];
+          if (!action || owners[k] === 'direct') continue;
+          const set = targetVertsPerAction[action - 1];
+          if (set) for (const v of verts) set.add(v);
+          for (const v of verts) targetVertexCount.add(v);
+        }
       } else {
         const set = targetVertsPerAction[(s.action ?? 1) - 1];
-        if (set) for (const v of [i0, i1, i2]) set.add(v);
-        for (const v of [i0, i1, i2]) targetVertexCount.add(v);
+        if (set) for (const v of verts) set.add(v);
+        for (const v of verts) targetVertexCount.add(v);
       }
     }
     for (const v of directVertexCount) targetVertexCount.delete(v);
@@ -270,6 +327,10 @@ export class SculptEngine {
 
     let maxDisplacement = 0;
     const touched = new Set();
+    // Per-vertex impulse attempted against the lock. Positions are unchanged for locked
+    // vertices, but the force the stroke exerted is preserved for verification.
+    const lockImpulse = new Float64Array(nVerts * 3);
+    const lockAttempts = new Uint32Array(nVerts);
     const invWorld = this.worldMatrix.clone().invert().elements;
     const falloffAt = (v, centre) => {
       const d = Math.hypot(vertWorld[v * 3] - centre[0], vertWorld[v * 3 + 1] - centre[1], vertWorld[v * 3 + 2] - centre[2]);
@@ -291,8 +352,13 @@ export class SculptEngine {
       return set;
     };
     const actionSets = targetVertsPerAction.map((s) => growRing(s));
+    // Vertices reached strictly through a valid correspondence, before the smoothing ring
+    // expands into topological neighbours. Verification uses this to distinguish a true
+    // propagated edit from incidental ring-growth motion on an unmatched nearby feature.
+    const correspondenceTargetVertices = new Set();
+    for (const set of targetVertsPerAction) for (const v of set) correspondenceTargetVertices.add(v);
 
-    const applyVertex = (v, dir, weight) => {
+    const applyVertex = (v, dir, weight, origin = 'direct', action = 0) => {
       const mag = weight * Math.abs(strength);
       if (mag < 1e-8) return;
       const sign = Math.sign(strength) || 1;
@@ -314,6 +380,13 @@ export class SculptEngine {
         wz = dir[2] * mag * sign;
       }
       const m = Math.hypot(wx, wy, wz);
+      if (this.lockedVertices[v]) {
+        lockImpulse[v * 3] += wx;
+        lockImpulse[v * 3 + 1] += wy;
+        lockImpulse[v * 3 + 2] += wz;
+        lockAttempts[v]++;
+        return;
+      }
       if (m > maxDisplacement) maxDisplacement = m;
       const lx = invWorld[0] * wx + invWorld[4] * wy + invWorld[8] * wz;
       const ly = invWorld[1] * wx + invWorld[5] * wy + invWorld[9] * wz;
@@ -331,7 +404,7 @@ export class SculptEngine {
       const dir = brush === 'grab'
         ? [delta[0], delta[1], delta[2]]
         : [this.worldVertexNormals[v * 3], this.worldVertexNormals[v * 3 + 1], this.worldVertexNormals[v * 3 + 2]];
-      applyVertex(v, dir, w);
+      applyVertex(v, dir, w, 'direct', 0);
     }
 
     for (let k = 0; k < actionSets.length; k++) {
@@ -340,7 +413,7 @@ export class SculptEngine {
       const corr = this.correspondences[k];
       for (const v of set) {
         if (directVerts.has(v)) continue;
-        if (!facesStroke(v)) continue;
+        if (!facesAction(v, k)) continue;
         const w = falloffAt(v, centre);
         if (w <= 0) continue;
         let dir;
@@ -349,11 +422,35 @@ export class SculptEngine {
         } else {
           dir = [this.worldVertexNormals[v * 3], this.worldVertexNormals[v * 3 + 1], this.worldVertexNormals[v * 3 + 2]];
         }
-        applyVertex(v, dir, w);
+        applyVertex(v, dir, w, 'mirrored', k + 1);
       }
     }
 
     this._rebuildGeometryCaches();
+    const lockReport = [];
+    let lockForceTotal = 0;
+    let lockForceMax = 0;
+    let lockForceMirrored = 0;
+    for (let v = 0; v < nVerts; v++) {
+      if (!this.lockedVertices[v]) continue;
+      const ix = lockImpulse[v * 3];
+      const iy = lockImpulse[v * 3 + 1];
+      const iz = lockImpulse[v * 3 + 2];
+      const force = Math.hypot(ix, iy, iz);
+      lockForceTotal += force;
+      lockForceMax = Math.max(lockForceMax, force);
+      // A locked vertex cannot belong to the direct footprint unless the dab is painted
+      // directly on top of it; the propagated component is what distinguishes the two
+      // correspondence strategies on the locked flake.
+      lockForceMirrored += force;
+      lockReport.push({
+        vertex: v,
+        impulse: [ix, iy, iz],
+        force,
+        attempts: lockAttempts[v],
+        moved: false,
+      });
+    }
     const report = {
       center: [...center],
       radius,
@@ -374,10 +471,19 @@ export class SculptEngine {
         targetCount: p.targets.size,
       })),
       targetVertices: [...targetVertexCount],
+      correspondenceTargetVertices: [...correspondenceTargetVertices],
       directVertices: [...directVertexCount],
       touchedVertices: [...touched],
       maxDisplacement,
       positionsBefore: before,
+      lock: {
+        lockedVertexCount: this.lockedVertices.reduce((a, b) => a + b, 0),
+        affectedLockedVertices: lockReport.filter((r) => r.force > 1e-9).length,
+        forceTotal: lockForceTotal,
+        forceMax: lockForceMax,
+        forceFromMirroredActions: lockForceMirrored,
+        perVertex: lockReport,
+      },
     };
     this.lastStroke = report;
     this.strokeGeneration++;
@@ -495,6 +601,8 @@ export function dedupSamples(samples, policy) {
         weight: maxW,
         direction: [sx / len, sy / len, sz / len],
         origin: 'merged',
+        origins: list.map((s) => s.origin),
+        actions: list.map((s) => s.action ?? 0),
         mergedFrom: list.length,
       });
       dropped.push(...list.slice(1));

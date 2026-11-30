@@ -1,4 +1,5 @@
 import { mulberry32 } from './rng.js';
+import { buildLockedTabReference } from './reference.js';
 
 function hash2(ix, iz, seed) {
   let h = Math.imul(ix, 374761393) ^ Math.imul(iz, 668265263) ^ Math.imul(seed, 1442695041);
@@ -307,6 +308,8 @@ export function buildRadialBlossom() {
   });
 }
 
+export { buildLockedTabReference };
+
 export function buildAllModels() {
-  return [buildDenseBilateral(), buildAsymmetricLocal(), buildThinPlate(), buildRadialBlossom()];
+  return [buildDenseBilateral(), buildAsymmetricLocal(), buildThinPlate(), buildRadialBlossom(), buildLockedTabReference()];
 }

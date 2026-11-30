@@ -21,6 +21,7 @@
           <button role="tab" data-model="asymmetric-local" class="tab">局部镜像非对称</button>
           <button role="tab" data-model="thin-plate" class="tab">薄结构</button>
           <button role="tab" data-model="radial-blossom" class="tab">四重旋转</button>
+          <button role="tab" data-model="locked-tab-reference" class="tab">对称雕刻检验集</button>
         </div>
         <div class="header-actions">
           <button id="btn-reset" class="btn ghost" title="重置模型与笔画">重置</button>
@@ -116,6 +117,30 @@
             <p class="hint">中心线同时被原始笔与镜像笔覆盖时，只保留一份位移，避免双倍推拉。</p>
           </section>
 
+          <section class="group" id="verification-group">
+            <h2>对称雕刻检验</h2>
+            <label class="field">
+              <span>对应策略</span>
+              <select id="corr-strategy">
+                <option value="spatial">空间镜像（几何投影）</option>
+                <option value="topology">拓扑配对（独立参照表）</option>
+              </select>
+            </label>
+            <label class="toggle">
+              <input id="lock-regions" type="checkbox" checked />
+              <span>锁住参照中的薄凸片 / 鳍片 / 面片</span>
+            </label>
+            <label class="field">
+              <span>受控破坏</span>
+              <select id="corrupt-mode">
+                <option value="none">不破坏（正常）</option>
+                <option value="indices">破坏对应索引</option>
+                <option value="normals">破坏法向变换</option>
+              </select>
+            </label>
+            <p class="hint">检验集来自独立几何参照；破坏只作用于内存中的对应结果，验收以真实顶点位移与锁区受力为准。</p>
+          </section>
+
           <section class="group">
             <h2>容差</h2>
             <label class="field">
@@ -140,6 +165,7 @@
             <span><i class="dot unmatched"></i>缺伴点</span>
             <span><i class="dot touched"></i>本笔位移</span>
             <span><i class="dot partner"></i>对应传播</span>
+            <span><i class="dot locked"></i>锁住区域</span>
           </div>
           <div class="viewport-hud bottom-right" id="brush-cursor" hidden></div>
           <div class="help-toast" id="help-toast">
@@ -162,6 +188,21 @@
               <div class="coverage-bar"><span id="coverage-fill"></span></div>
               <div class="coverage-label"><span id="coverage-text">覆盖率 —</span><span id="coverage-note">按表面对应</span></div>
             </div>
+          </section>
+
+          <section class="group" id="verification-panel">
+            <h2>对称塑形验收（独立参照）</h2>
+            <div class="stat-grid">
+              <div class="stat"><span class="k">验收结论</span><span class="v" id="verdict-pass">—</span></div>
+              <div class="stat"><span class="k">映射距离 max</span><span class="v" id="metric-map-max">—</span></div>
+              <div class="stat"><span class="k">映射距离 rms</span><span class="v" id="metric-map-rms">—</span></div>
+              <div class="stat"><span class="k">镜像位移差 rms</span><span class="v" id="metric-disp-rms">—</span></div>
+              <div class="stat"><span class="k">近轴伪配对</span><span class="v" id="metric-pseudo">—</span></div>
+              <div class="stat"><span class="k">缺伴声明冲突</span><span class="v" id="metric-missing">—</span></div>
+              <div class="stat"><span class="k">锁区受力</span><span class="v" id="metric-lock-force">—</span></div>
+              <div class="stat"><span class="k">锁区位移顶点</span><span class="v" id="metric-lock-moved">—</span></div>
+            </div>
+            <p class="hint" id="verdict-detail">仅在“对称雕刻检验集”模型下启用；数值由独立参照从真实几何与位移重新推导。</p>
           </section>
 
           <section class="group">

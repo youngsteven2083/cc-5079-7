@@ -158,6 +158,10 @@ body {
 .dot.unmatched { background: var(--danger); }
 .dot.touched { background: var(--touched); }
 .dot.partner { background: var(--partner); }
+.dot.locked { background: #b487ff; }
+
+#verification-panel .v.ok { color: var(--accent); font-weight: 700; }
+#verification-panel .v.bad { color: var(--danger); font-weight: 700; }
 
 .help-toast {
   position: absolute; top: 12px; right: 12px;

@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "symmetry": "node scripts/symmetry-cli.js"
   },
   "dependencies": {

@@ -4,6 +4,18 @@ import { CorrespondencePanel } from './ui/correspondencePanel.js';
 import { SculptEngine } from './core/sculpt.js';
 import { buildAllModels } from './core/models.js';
 import { buildSymmetricTransforms, DEDUP_POLICIES } from './core/correspondence.js';
+import {
+  buildLockedTabReference,
+  deriveVertexPairs,
+  mappingDistances,
+  mirrorDisplacementDifference,
+  enumerateNearAxisPseudoPairs,
+  missingCorrespondenceViolations,
+  evaluateReference,
+  corruptPairIndices,
+  corruptNormalTransform,
+  REFERENCE_THRESHOLDS,
+} from './core/reference.js';
 
 const state = {
   modelName: 'dense-bilateral',
@@ -25,7 +37,12 @@ const state = {
   strokePoint: null,
   lastReport: null,
   matchedMask: null,
+  corrStrategy: 'spatial',
+  lockRegions: true,
+  corruptMode: 'none',
 };
+
+const REFERENCE_MODEL = 'locked-tab-reference';
 
 const els = {};
 for (const id of [
@@ -40,6 +57,9 @@ for (const id of [
   'tol-dist-val', 'tol-dist', 'tol-normal-val', 'tol-normal', 'dedup-policy',
   'show-unmatched', 'mirror-axis', 'radial-axis', 'btn-reset', 'btn-export',
   'btn-correspondence-view', 'mirror-settings', 'radial-settings', 'symmetry-mode', 'brush-mode',
+  'corr-strategy', 'lock-regions', 'corrupt-mode', 'verification-group', 'verification-panel',
+  'verdict-pass', 'metric-map-max', 'metric-map-rms', 'metric-disp-rms', 'metric-pseudo',
+  'metric-missing', 'metric-lock-force', 'metric-lock-moved', 'verdict-detail',
 ]) {
   els[id] = document.getElementById(id);
 }
@@ -67,10 +87,32 @@ function worldMatrixFromControls() {
 }
 
 function solverOptions() {
-  return {
+  const opts = {
     maxDistanceFactor: state.distanceTolerance,
     normalTolerance: (state.normalToleranceDeg * Math.PI) / 180,
   };
+  if (isReferenceModel()) opts.strategy = state.corrStrategy;
+  return opts;
+}
+
+function isReferenceModel() {
+  return state.modelName === REFERENCE_MODEL;
+}
+
+// The independent reference fixture backing the verification model. It is built once
+// and reused so the topology table and lock mask stay stable across rebuilds.
+let referenceFixture = null;
+function getReferenceFixture() {
+  if (!referenceFixture) referenceFixture = buildLockedTabReference();
+  return referenceFixture;
+}
+
+function applyCorruption(corr) {
+  if (state.corruptMode === 'indices') {
+    corruptPairIndices(corr.records, { fraction: 0.3 });
+  } else if (state.corruptMode === 'normals') {
+    corruptNormalTransform(corr.records, { fraction: 0.3, badAngle: 1.2 });
+  }
 }
 
 function loadModel(name) {
@@ -83,26 +125,41 @@ function loadModel(name) {
   });
   engine.setWorldMatrix(worldMatrixFromControls());
   engine.setTransforms(localTransforms());
+  if (isReferenceModel()) {
+    const fx = getReferenceFixture();
+    engine.setTopologyPairs(fx.topologyPairs);
+    if (state.lockRegions) engine.setLockedVertices(fx.lockedVertices);
+  }
   engine.rebuildCorrespondence();
+  if (isReferenceModel()) engine.correspondences.forEach(applyCorruption);
   state.lastReport = null;
 
   if (viewport) {
     viewport.setModel(model, engine);
     viewport.setSymmetryVisual(engine.localTransforms);
     viewport.setBrushRadius(state.brushRadius);
+    viewport.setLockMask(isReferenceModel() && state.lockRegions ? getReferenceFixture().lockedVertices : null);
   }
   updateAll();
   refreshPanel();
+  updateVerification();
 }
 
 function rebuildSymmetry() {
   engine.setWorldMatrix(worldMatrixFromControls());
   engine.setSolverOptions(solverOptions());
   engine.setTransforms(localTransforms());
+  if (isReferenceModel()) {
+    const fx = getReferenceFixture();
+    engine.setTopologyPairs(fx.topologyPairs);
+    engine.setLockedVertices(state.lockRegions ? fx.lockedVertices : new Uint8Array(fx.positions.length / 3));
+  }
   engine.rebuildCorrespondence();
+  if (isReferenceModel()) engine.correspondences.forEach(applyCorruption);
   viewport.setSymmetryVisual(engine.localTransforms);
   updateAll();
   refreshPanel();
+  updateVerification();
 }
 
 function updateAll() {
@@ -179,6 +236,82 @@ function setStrokeReport(rep) {
   els['stroke-policy'].textContent = rep.unmatchedSamples > 0
     ? `本笔有 ${rep.unmatchedSamples} 个采样未找到表面对应，保持原位（声明政策：不复制、不覆盖）。`
     : '未受影响区域按声明政策保持：仅本笔覆盖与对应范围发生位移。';
+  updateVerification();
+}
+
+// Independent acceptance panel. Every number is recomputed from raw geometry and real
+// post-edit positions via src/core/reference.js, never read from the solver table.
+function updateVerification() {
+  const panel = els['verification-panel'];
+  const group = els['verification-group'];
+  if (!panel) return;
+  const active = isReferenceModel() && engine;
+  panel.classList.toggle('hidden', !active);
+  group.classList.toggle('hidden', !active);
+  if (!active) return;
+
+  const fx = getReferenceFixture();
+  const corr = engine.correspondences[0];
+  if (!corr) {
+    els['verdict-pass'].textContent = '对称关闭';
+    return;
+  }
+  const pairs = new Int32Array(corr.nTri).fill(-1);
+  corr.records.forEach((r, t) => { if (r && r.valid) pairs[t] = r.targetTriangle; });
+
+  const mapping = mappingDistances({ positions: fx.positions, indices: fx.indices, pairs });
+  const pseudo = enumerateNearAxisPseudoPairs({
+    positions: fx.positions,
+    indices: fx.indices,
+    pairs,
+    axisBand: REFERENCE_THRESHOLDS.axisBand,
+    residualThreshold: REFERENCE_THRESHOLDS.pseudoResidual,
+  });
+  const missing = missingCorrespondenceViolations({
+    records: corr.records,
+    topologyPairs: fx.topologyPairs,
+    nTri: corr.nTri,
+  });
+
+  let dispRms = null;
+  if (state.lastReport && state.lastReport.positionsBefore) {
+    const diff = mirrorDisplacementDifference({
+      positionsBefore: state.lastReport.positionsBefore,
+      positionsAfter: engine.positions,
+      vertexPairs: deriveVertexPairs(fx),
+    });
+    dispRms = diff.rms;
+  }
+
+  const lock = state.lastReport?.lock;
+  const lockSet = new Set(fx.regions.flakeVertices.concat(fx.regions.finVertices, fx.regions.seamPatchVertices));
+  const lockMoved = state.lastReport
+    ? state.lastReport.touchedVertices.filter((v) => lockSet.has(v)).length
+    : 0;
+
+  els['metric-map-max'].textContent = mapping.max.toExponential(2);
+  els['metric-map-rms'].textContent = mapping.rms.toExponential(2);
+  els['metric-disp-rms'].textContent = dispRms === null ? '待落笔' : dispRms.toExponential(2);
+  els['metric-pseudo'].textContent = `${pseudo.pseudo.length}`;
+  els['metric-missing'].textContent = `${missing.length}`;
+  els['metric-lock-force'].textContent = lock ? lock.forceTotal.toExponential(2) : '待落笔';
+  els['metric-lock-moved'].textContent = `${lockMoved}`;
+
+  const verdict = evaluateReference({
+    fixture: fx,
+    records: corr.records,
+    positionsBefore: state.lastReport?.positionsBefore,
+    positionsAfter: state.lastReport ? engine.positions : null,
+    vertexPairs: state.lastReport ? deriveVertexPairs(fx) : [],
+    mappingThreshold: REFERENCE_THRESHOLDS.mappingMax,
+    displacementThreshold: REFERENCE_THRESHOLDS.displacementRms,
+  });
+  const passEl = els['verdict-pass'];
+  passEl.textContent = verdict.pass ? '通过' : '失败';
+  passEl.className = `v ${verdict.pass ? 'ok' : 'bad'}`;
+  els['verdict-detail'].textContent = verdict.pass
+    ? `策略：${state.corrStrategy} · 破坏：${state.corruptMode} · 独立参照全部判据通过。`
+    : `策略：${state.corrStrategy} · 破坏：${state.corruptMode} · ${verdict.failures.join('；')}`;
 }
 
 function probeAt(hit) {
@@ -407,6 +540,19 @@ function bindUi() {
   els['btn-reset'].addEventListener('click', () => loadModel(state.modelName));
   els['btn-export'].addEventListener('click', exportCorrespondence);
   els['btn-correspondence-view'].addEventListener('click', refreshPanel);
+
+  els['corr-strategy'].addEventListener('change', () => {
+    state.corrStrategy = els['corr-strategy'].value;
+    rebuildSymmetry();
+  });
+  els['lock-regions'].addEventListener('change', () => {
+    state.lockRegions = els['lock-regions'].checked;
+    rebuildSymmetry();
+  });
+  els['corrupt-mode'].addEventListener('change', () => {
+    state.corruptMode = els['corrupt-mode'].value;
+    rebuildSymmetry();
+  });
 }
 
 function init() {
@@ -427,3 +573,21 @@ function init() {
 
 window.addEventListener('DOMContentLoaded', init);
 if (document.readyState !== 'loading') init();
+
+// Read-only testability surface for canvas E2E: projects a world point through the live
+// camera to canvas client coordinates so tests can target small locked features without
+// hard-coding screen fractions. No sculpt logic is bypassed; tests still send real events.
+window.__symmetrySculpt = {
+  engine: () => engine,
+  fixture: getReferenceFixture,
+  project: (worldPoint) => {
+    if (!viewport) return null;
+    const v = new THREE.Vector3(...worldPoint).project(viewport.camera);
+    const rect = els.scene.getBoundingClientRect();
+    return {
+      x: rect.left + ((v.x + 1) / 2) * rect.width,
+      y: rect.top + ((-v.y + 1) / 2) * rect.height,
+      visible: v.z > -1 && v.z < 1,
+    };
+  },
+};

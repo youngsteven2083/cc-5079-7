@@ -27,6 +27,10 @@ export const DEFAULT_OPTIONS = Object.freeze({
   minNeighbourSupport: 0.34,
   growthHops: 2,
   useTopology: true,
+  // 'spatial': geometric BVH projection + normal + neighbour support (default).
+  // 'topology': only explicitly supplied pairs are admitted; every face without a
+  // declared partner stays unmatched, even if a spatially close pseudo-partner exists.
+  strategy: 'spatial',
   dedup: DEDUP_POLICIES.strongest,
 });
 
@@ -41,8 +45,12 @@ export class SymmetrySolver {
   // mirrored triangle centroid is projected on the actual surface, then validated by
   // distance, normal agreement and topology-derived support. Vertex indices are never
   // used to pair sides, so differing densities are fine.
-  buildCorrespondence({ positions, indices, matrixA, symmetryTransform }) {
+  buildCorrespondence({ positions, indices, matrixA, symmetryTransform, topologyPairs = null }) {
     const opts = this.options;
+    const useTopologyStrategy = opts.strategy === 'topology';
+    if (useTopologyStrategy && !topologyPairs) {
+      throw new Error("strategy 'topology' requires an explicit topologyPairs table");
+    }
     const nTri = indices.length / 3;
     const invA = matrixA.clone().invert();
     const M = matrixA.clone().multiply(symmetryTransform).multiply(invA);
@@ -70,7 +78,17 @@ export class SymmetrySolver {
       const mx = mirrored[t * 3];
       const my = mirrored[t * 3 + 1];
       const mz = mirrored[t * 3 + 2];
-      const hit = bvh.closestPoint(mx, my, mz, growDist, (q) => q !== t);
+      let hit;
+      if (useTopologyStrategy) {
+        const declared = topologyPairs[t];
+        // No declared partner: leave the record empty so it is reported as a missing
+        // correspondence, even though a spatially close triangle may exist nearby.
+        if (declared === undefined || declared === null || declared < 0 || declared === t) continue;
+        hit = bvh.closestPoint(mx, my, mz, growDist, (q) => q === declared);
+        if (!hit) continue;
+      } else {
+        hit = bvh.closestPoint(mx, my, mz, growDist, (q) => q !== t);
+      }
       if (!hit || hit.triangle === t) continue;
       const q = hit.triangle;
       const minBary = Math.min(hit.bary[0], hit.bary[1], hit.bary[2]);

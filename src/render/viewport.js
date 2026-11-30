@@ -8,6 +8,7 @@ const COLORS = {
   touched: new THREE.Color('#ffd166'),
   partner: new THREE.Color('#7be0c9'),
   plane: new THREE.Color('#5a9bff'),
+  locked: new THREE.Color('#b487ff'),
 };
 
 export class SculptViewport {
@@ -55,6 +56,7 @@ export class SculptViewport {
     this.pointer = new THREE.Vector2();
     this.mesh = null;
     this.wireframe = null;
+    this.lockMask = null;
     this.planeGroup = new THREE.Group();
     this.scene.add(this.planeGroup);
 
@@ -192,7 +194,9 @@ export class SculptViewport {
     const base = COLORS.base;
     for (let v = 0; v < count; v++) {
       let r = base.r, g = base.g, b = base.b;
-      if (matchedMask && matchedMask.unmatched[v] && showUnmatched) {
+      if (this.lockMask && this.lockMask[v]) {
+        r = COLORS.locked.r; g = COLORS.locked.g; b = COLORS.locked.b;
+      } else if (matchedMask && matchedMask.unmatched[v] && showUnmatched) {
         r = COLORS.unmatched.r; g = COLORS.unmatched.g; b = COLORS.unmatched.b;
       } else if (matchedMask && matchedMask.matched[v]) {
         const c = matchedMask.confidence[v];
@@ -296,6 +300,11 @@ export class SculptViewport {
   setBrushRadius(r) {
     this.brushRadius = r;
     this.hoverRing.scale.setScalar(r / ((this.hoverRing.geometry.parameters.outerRadius + this.hoverRing.geometry.parameters.innerRadius) / 2));
+  }
+
+  setLockMask(mask) {
+    this.lockMask = mask;
+    this.refreshColors({ matchedMask: null, strokeReport: null, showUnmatched: true });
   }
 
   resize() {
