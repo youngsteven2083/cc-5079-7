@@ -1,0 +1,22 @@
+{
+  "name": "symmetry-sculpt",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Interactive 3D symmetry-aware sculpting canvas with real surface correspondence",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "test": "vitest run",
+    "symmetry": "node scripts/symmetry-cli.js"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

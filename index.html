@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>对称塑形 · Symmetry Sculpt</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="mark" aria-hidden="true"></span>
+          <div>
+            <h1>对称塑形</h1>
+            <p>真实表面对应 · 非镜像渲染</p>
+          </div>
+        </div>
+        <div class="model-switch" role="tablist" aria-label="测试模型">
+          <button role="tab" data-model="dense-bilateral" class="tab active">不同密度双侧</button>
+          <button role="tab" data-model="asymmetric-local" class="tab">局部镜像非对称</button>
+          <button role="tab" data-model="thin-plate" class="tab">薄结构</button>
+          <button role="tab" data-model="radial-blossom" class="tab">四重旋转</button>
+        </div>
+        <div class="header-actions">
+          <button id="btn-reset" class="btn ghost" title="重置模型与笔画">重置</button>
+          <button id="btn-export" class="btn solid">导出对应数据</button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <aside class="panel left" aria-label="对称设置">
+          <section class="group">
+            <h2>对称模式</h2>
+            <div class="segmented" id="symmetry-mode" role="radiogroup">
+              <button role="radio" data-mode="none">关闭</button>
+              <button role="radio" data-mode="mirror" class="active">镜面</button>
+              <button role="radio" data-mode="radial">旋转</button>
+            </div>
+          </section>
+
+          <section class="group" id="mirror-settings">
+            <h2>镜面参数</h2>
+            <label class="field">
+              <span>对称面法线</span>
+              <select id="mirror-axis">
+                <option value="1,0,0">X = 0（左右）</option>
+                <option value="0,0,1">Z = 0（前后）</option>
+                <option value="0,1,0">Y = 0（上下）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>对称面偏移 <b id="plane-offset-val">0.00</b></span>
+              <input id="plane-offset" type="range" min="-0.6" max="0.6" step="0.01" value="0" />
+            </label>
+            <p class="hint">偏移后左右两侧密度不同的区域仍按实际表面匹配，而不是按顶点序号配对。</p>
+          </section>
+
+          <section class="group hidden" id="radial-settings">
+            <h2>旋转参数</h2>
+            <label class="field">
+              <span>旋转轴</span>
+              <select id="radial-axis">
+                <option value="0,1,0">Y 轴</option>
+                <option value="0,0,1">Z 轴</option>
+                <option value="1,0,0">X 轴</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>阶数 <b id="radial-order-val">4</b></span>
+              <input id="radial-order" type="range" min="2" max="8" step="1" value="4" />
+            </label>
+          </section>
+
+          <section class="group">
+            <h2>对象变换</h2>
+            <label class="field">
+              <span>物体旋转 Y <b id="obj-rot-val">0°</b></span>
+              <input id="obj-rot" type="range" min="-180" max="180" step="1" value="0" />
+            </label>
+            <label class="field">
+              <span>物体缩放 <b id="obj-scale-val">1.00</b></span>
+              <input id="obj-scale" type="range" min="0.6" max="1.6" step="0.01" value="1" />
+            </label>
+            <p class="hint">物体自身的旋转/缩放统一折算进对称空间，避免局部坐标与世界坐标混用。</p>
+          </section>
+
+          <section class="group">
+            <h2>笔刷</h2>
+            <div class="segmented" id="brush-mode" role="radiogroup">
+              <button role="radio" data-brush="inflate" class="active">隆起</button>
+              <button role="radio" data-brush="grab">拖拽</button>
+              <button role="radio" data-brush="smooth">平滑</button>
+            </div>
+            <label class="field">
+              <span>半径 <b id="brush-radius-val">0.22</b></span>
+              <input id="brush-radius" type="range" min="0.05" max="0.6" step="0.01" value="0.22" />
+            </label>
+            <label class="field">
+              <span>强度 <b id="brush-strength-val">0.030</b></span>
+              <input id="brush-strength" type="range" min="-0.06" max="0.06" step="0.002" value="0.03" />
+            </label>
+            <label class="toggle">
+              <input id="show-unmatched" type="checkbox" checked />
+              <span>高亮缺伴区域</span>
+            </label>
+          </section>
+
+          <section class="group">
+            <h2>去重策略</h2>
+            <select id="dedup-policy">
+              <option value="split-half-to-each-side">对称面等分（推荐）</option>
+              <option value="strongest-weight-wins">最强权重独占</option>
+              <option value="direct-stroke-wins">原始笔画独占</option>
+            </select>
+            <p class="hint">中心线同时被原始笔与镜像笔覆盖时，只保留一份位移，避免双倍推拉。</p>
+          </section>
+
+          <section class="group">
+            <h2>容差</h2>
+            <label class="field">
+              <span>距离容差 <b id="tol-dist-val">0.020</b></span>
+              <input id="tol-dist" type="range" min="0.004" max="0.08" step="0.002" value="0.02" />
+            </label>
+            <label class="field">
+              <span>法线容差 <b id="tol-normal-val">29°</b></span>
+              <input id="tol-normal" type="range" min="10" max="70" step="1" value="29" />
+            </label>
+          </section>
+        </aside>
+
+        <section class="viewport" aria-label="雕刻画布">
+          <canvas id="scene"></canvas>
+          <div class="viewport-hud top-left">
+            <div class="hud-chip" id="hud-mode">镜面 · X=0.00</div>
+            <div class="hud-chip" id="hud-brush">隆起 r=0.22</div>
+          </div>
+          <div class="viewport-hud bottom-left legend">
+            <span><i class="dot matched"></i>有表面对应</span>
+            <span><i class="dot unmatched"></i>缺伴点</span>
+            <span><i class="dot touched"></i>本笔位移</span>
+            <span><i class="dot partner"></i>对应传播</span>
+          </div>
+          <div class="viewport-hud bottom-right" id="brush-cursor" hidden></div>
+          <div class="help-toast" id="help-toast">
+            左键拖拽雕刻 · 右键/中键旋转 · 滚轮缩放
+          </div>
+        </section>
+
+        <aside class="panel right" aria-label="对应关系与结果">
+          <section class="group">
+            <h2>对应诊断</h2>
+            <div class="stat-grid" id="stats">
+              <div class="stat"><span class="k">有效对应</span><span class="v" id="stat-valid">—</span></div>
+              <div class="stat"><span class="k">严格匹配</span><span class="v" id="stat-strict">—</span></div>
+              <div class="stat"><span class="k">缺伴点</span><span class="v warn" id="stat-unmatched">—</span></div>
+              <div class="stat"><span class="k">模糊匹配</span><span class="v" id="stat-ambiguous">—</span></div>
+              <div class="stat"><span class="k">对应孤岛</span><span class="v" id="stat-islands">—</span></div>
+              <div class="stat"><span class="k">最大投影误差</span><span class="v" id="stat-error">—</span></div>
+            </div>
+            <div class="coverage">
+              <div class="coverage-bar"><span id="coverage-fill"></span></div>
+              <div class="coverage-label"><span id="coverage-text">覆盖率 —</span><span id="coverage-note">按表面对应</span></div>
+            </div>
+          </section>
+
+          <section class="group">
+            <h2>本次笔画</h2>
+            <dl class="stroke-list" id="stroke-report">
+              <div><dt>原始采样</dt><dd id="rep-direct">—</dd></div>
+              <div><dt>对应传播</dt><dd id="rep-mirror">—</dd></div>
+              <div><dt>去重丢弃</dt><dd id="rep-dedup">—</dd></div>
+              <div><dt>无法匹配</dt><dd id="rep-unmatched">—</dd></div>
+              <div><dt>位移顶点</dt><dd id="rep-verts">—</dd></div>
+              <div><dt>最大位移</dt><dd id="rep-maxdisp">—</dd></div>
+            </dl>
+            <p class="hint" id="stroke-policy">未受影响区域按声明政策保持：仅本笔覆盖与对应范围发生位移。</p>
+          </section>
+
+          <section class="group grow">
+            <h2>对应关系视图</h2>
+            <div class="result-canvas-wrap">
+              <canvas id="result-canvas"></canvas>
+            </div>
+            <div class="result-meta">
+              <span>俯视 · 对应连线（按实际表面投影）</span>
+              <button id="btn-correspondence-view" class="btn tiny" type="button">刷新</button>
+            </div>
+            <p class="hint">上方为两侧实际表面轮廓与逐三角形对应；红线为缺伴点。不是预置示意图，数据来自当前网格。</p>
+          </section>
+
+          <section class="group">
+            <h2>选中对应</h2>
+            <div id="probe-info" class="probe">在画布上悬停可查看对应；拖动笔刷后会有明细。</div>
+          </section>
+        </aside>
+      </main>
+      <footer class="statusbar">
+        <span id="status-model">模型：—</span>
+        <span id="status-counts">—</span>
+        <span id="status-fps">—</span>
+        <span class="spacer"></span>
+        <span id="status-mode">模式：镜面</span>
+        <span>命令行：<code>npm run symmetry -- --help</code></span>
+      </footer>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
